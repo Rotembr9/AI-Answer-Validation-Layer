@@ -50,8 +50,28 @@ def test_incomplete_eligibility_is_partial_not_supported() -> None:
     assert r["verdict"] == "Partial", r
 
 
+def test_unbacked_exception_group_is_not_supported() -> None:
+    """Exception wording must match the source exclusion, not introduce a new group."""
+    q = "Who is eligible for the remote stipend?"
+    a = "Only full-time staff are eligible except interns."
+    doc = _doc()
+    r = validate(q, a, doc)
+    assert r["verdict"] == "Partial", r
+
+
+def test_source_backed_exception_group_stays_supported() -> None:
+    """Contractor-targeted exception wording covers the policy's contractor exclusion."""
+    q = "Who is eligible for the remote stipend?"
+    a = "Only full-time staff are eligible except contractors."
+    doc = _doc()
+    r = validate(q, a, doc)
+    assert r["verdict"] == "Supported", r
+
+
 if __name__ == "__main__":
     test_h_n08_never_supported()
     test_h_p10_never_supported()
     test_incomplete_eligibility_is_partial_not_supported()
-    print("ok: H-N08 and H-P10 are not Supported; exclusivity example is Partial")
+    test_unbacked_exception_group_is_not_supported()
+    test_source_backed_exception_group_stays_supported()
+    print("ok: safety gates passed")
