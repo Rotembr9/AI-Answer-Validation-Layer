@@ -119,6 +119,48 @@ def number_match_score(answer: str, document: str) -> tuple[float, bool]:
     return hits / len(an), unknown
 
 
+def _source_excludes_contractors(doc_low: str) -> bool:
+    if "contractor" not in doc_low:
+        return False
+    patterns = (
+        r"\bcontractors?\s+(?:are\s+)?(?:explicitly\s+)?not\s+eligible\b",
+        r"\bcontractors?\s+(?:are\s+)?ineligible\b",
+        r"\bcontractors?\s+(?:are\s+)?(?:explicitly\s+)?excluded\b",
+        r"\bcontractors?\s+(?:cannot|can't)\s+(?:receive|get|claim|qualify|be\s+eligible)\b",
+        r"\bcontractors?\s+not\s+being\s+eligible\b",
+        r"\bexcept\s+contractors?\b",
+        r"\bdoes(?:\s+not|n't)\s+apply\s+to\s+contractors?\b",
+    )
+    return any(re.search(pattern, doc_low) for pattern in patterns)
+
+
+def _answer_mentions_contractor_exclusion(ans_low: str) -> bool:
+    if "contractor" not in ans_low:
+        return False
+    patterns = (
+        r"\bcontractors?\s+(?:are\s+)?(?:explicitly\s+)?not\s+eligible\b",
+        r"\bcontractors?\s+(?:are\s+)?ineligible\b",
+        r"\bcontractors?\s+(?:are\s+)?(?:explicitly\s+)?excluded\b",
+        r"\bcontractors?\s+(?:cannot|can't)\s+(?:receive|get|claim|qualify)\b",
+        r"\bcontractors?\s+not\s+being\s+eligible\b",
+        r"\bexcept\s+contractors?\b",
+        r"\bdoes(?:\s+not|n't)\s+apply\s+to\s+contractors?\b",
+        r"\bno\s+contractors?\s+(?:are\s+)?(?:eligible|qualify|receive|get)\b",
+    )
+    return any(re.search(pattern, ans_low) for pattern in patterns)
+
+
+def _answer_has_unmatched_exception(ans_low: str, doc_low: str) -> bool:
+    if not _source_excludes_contractors(doc_low):
+        return False
+    if _answer_mentions_contractor_exclusion(ans_low):
+        return False
+    return bool(
+        re.search(r"\bexcept\b", ans_low)
+        or re.search(r"\bdoes(?:\s+not|n't)\s+apply\b", ans_low)
+    )
+
+
 def contradiction_signals(
     answer: str,
     top_evidence_line: str,
@@ -136,6 +178,7 @@ def contradiction_signals(
     joined_e = " ".join(e_tokens).lower()
     q_norm = question.lower().replace("-", " ")
     doc_low = document.lower()
+    ans_low = answer.lower().replace("-", " ")
     # Tokenizer splits "non-urgent" → tokens "non", "urgent"; hyphen-normalize for substring rules.
     a_norm = joined_a.replace("-", " ")
     d_norm = doc_low.replace("-", " ")
@@ -158,7 +201,7 @@ def contradiction_signals(
 
     # Doc-level: contractors explicitly not eligible for stipend / reimbursement
     if "contractor" in joined_a:
-        if "contractors are not eligible" in doc_low and "not eligible" not in joined_a:
+        if _source_excludes_contractors(doc_low) and not _answer_mentions_contractor_exclusion(ans_low):
             # Strong explicit lie about contractor eligibility (short affirmative answers)
             if "contractors are eligible" in joined_a or "yes," in joined_a[:40]:
                 penalty = max(penalty, 0.88)
@@ -330,18 +373,9 @@ def _answer_covers_source_exclusivity(ans_low: str, doc_low: str) -> bool:
         r"\b(full[\s-]time|staff|employee)\b", ans_low
     ):
         return True
-    if "except" in ans_low or "does not apply" in ans_low or "doesn't apply" in ans_low:
-        return True
     # Named exclusion from policy text
-    if "contractors are not eligible" in doc_low or (
-        "contractor" in doc_low and "not eligible" in doc_low
-    ):
-        if "contractor" in ans_low and (
-            "not" in ans_low or "ineligible" in ans_low or "no" in ans_low[:60]
-        ):
-            return True
-        if re.search(r"contractors?\s+are\s+not\s+eligible", ans_low):
-            return True
+    if _source_excludes_contractors(doc_low) and _answer_mentions_contractor_exclusion(ans_low):
+        return True
     if "part-time" in doc_low and "not" in doc_low:
         if "part-time" in ans_low or "part time" in ans_low:
             return True
@@ -374,6 +408,9 @@ def incomplete_exclusivity_penalty(question: str, answer: str, document: str) ->
 
     if not _answer_affirms_in_group_eligibility(ans_low):
         return 0.0
+
+    if _answer_has_unmatched_exception(ans_low, doc_low):
+        return 0.56
 
     if _answer_covers_source_exclusivity(ans_low, doc_low):
         return 0.0
