@@ -119,6 +119,57 @@ def number_match_score(answer: str, document: str) -> tuple[float, bool]:
     return hits / len(an), unknown
 
 
+_EXCLUDED_GROUP_PATTERNS: dict[str, str] = {
+    "contractor": r"contractors?",
+    "part_time": r"part\s+time",
+    "intern": r"interns?",
+}
+
+_EXCLUSION_CUE_RE = (
+    r"not\s+(?:being\s+)?eligible|ineligible|not\s+allowed|"
+    r"cannot\s+(?:receive|get|qualify|be\s+reimbursed|work|participate)|"
+    r"can't\s+(?:receive|get|qualify|be\s+reimbursed|work|participate)|"
+    r"must\s+not|excluded|excluding|does\s+not\s+apply|doesn't\s+apply|"
+    r"do\s+not\s+qualify|don't\s+qualify|not\s+available|not\s+covered"
+)
+
+
+def _source_excluded_groups(text: str) -> set[str]:
+    """Named groups the source explicitly excludes from eligibility/coverage."""
+    norm = text.lower().replace("-", " ")
+    groups: set[str] = set()
+    for group, pattern in _EXCLUDED_GROUP_PATTERNS.items():
+        group_re = rf"\b(?:{pattern})\b"
+        if not re.search(group_re, norm):
+            continue
+        if re.search(rf"{group_re}[^.;:\n]{{0,80}}\b(?:{_EXCLUSION_CUE_RE})\b", norm):
+            groups.add(group)
+            continue
+        if re.search(rf"\b(?:{_EXCLUSION_CUE_RE})\b[^.;:\n]{{0,80}}{group_re}", norm):
+            groups.add(group)
+    return groups
+
+
+def _answer_excludes_group(text: str, group: str) -> bool:
+    """Whether the answer names the same excluded group with exclusion wording."""
+    pattern = _EXCLUDED_GROUP_PATTERNS.get(group)
+    if not pattern:
+        return False
+    norm = text.lower().replace("-", " ")
+    group_re = rf"\b(?:{pattern})\b"
+    if not re.search(group_re, norm):
+        return False
+    if re.search(rf"{group_re}[^.;,\n]{{0,40}}\b(?:cannot|can't|not)\s+be\s+excluded\b", norm):
+        return False
+    if re.search(rf"\b(?:except|excluding)\s+{group_re}", norm):
+        return True
+    if re.search(rf"{group_re}[^.;,\n]{{0,80}}\b(?:{_EXCLUSION_CUE_RE})\b", norm):
+        return True
+    if re.search(rf"\b(?:{_EXCLUSION_CUE_RE})\b[^.;,\n]{{0,80}}{group_re}", norm):
+        return True
+    return False
+
+
 def contradiction_signals(
     answer: str,
     top_evidence_line: str,
@@ -158,7 +209,7 @@ def contradiction_signals(
 
     # Doc-level: contractors explicitly not eligible for stipend / reimbursement
     if "contractor" in joined_a:
-        if "contractors are not eligible" in doc_low and "not eligible" not in joined_a:
+        if "contractors are not eligible" in doc_low and not _answer_excludes_group(a_norm, "contractor"):
             # Strong explicit lie about contractor eligibility (short affirmative answers)
             if "contractors are eligible" in joined_a or "yes," in joined_a[:40]:
                 penalty = max(penalty, 0.88)
@@ -330,17 +381,12 @@ def _answer_covers_source_exclusivity(ans_low: str, doc_low: str) -> bool:
         r"\b(full[\s-]time|staff|employee)\b", ans_low
     ):
         return True
+    source_excluded_groups = _source_excluded_groups(doc_low)
     if "except" in ans_low or "does not apply" in ans_low or "doesn't apply" in ans_low:
-        return True
+        return any(_answer_excludes_group(ans_low, group) for group in source_excluded_groups)
     # Named exclusion from policy text
-    if "contractors are not eligible" in doc_low or (
-        "contractor" in doc_low and "not eligible" in doc_low
-    ):
-        if "contractor" in ans_low and (
-            "not" in ans_low or "ineligible" in ans_low or "no" in ans_low[:60]
-        ):
-            return True
-        if re.search(r"contractors?\s+are\s+not\s+eligible", ans_low):
+    for group in source_excluded_groups:
+        if _answer_excludes_group(ans_low, group):
             return True
     if "part-time" in doc_low and "not" in doc_low:
         if "part-time" in ans_low or "part time" in ans_low:
