@@ -152,13 +152,22 @@ def contradiction_signals(
             penalty = max(penalty, 0.95)
 
     # Contractor eligibility: explicit mismatch patterns
+    contractor_excluded_in_answer = _answer_excludes_group(a_norm, "contractor")
     if "contractor" in joined_a and "eligible" in joined_a and "full-time" in joined_e:
-        if "not" not in joined_a and "only" in joined_e:
+        if (
+            not contractor_excluded_in_answer
+            and "not" not in joined_a
+            and "only" in joined_e
+        ):
             penalty = max(penalty, 0.9)
 
     # Doc-level: contractors explicitly not eligible for stipend / reimbursement
     if "contractor" in joined_a:
-        if "contractors are not eligible" in doc_low and "not eligible" not in joined_a:
+        if (
+            "contractors are not eligible" in doc_low
+            and "not eligible" not in joined_a
+            and not contractor_excluded_in_answer
+        ):
             # Strong explicit lie about contractor eligibility (short affirmative answers)
             if "contractors are eligible" in joined_a or "yes," in joined_a[:40]:
                 penalty = max(penalty, 0.88)
@@ -321,30 +330,91 @@ def _answer_affirms_in_group_eligibility(ans_low: str) -> bool:
     return True
 
 
+_EXCLUDED_GROUP_PATTERNS: dict[str, tuple[str, ...]] = {
+    "contractor": (r"\bcontractors?\b",),
+    "part_time": (r"\bpart\s+time\b",),
+    "intern": (r"\binterns?\b",),
+}
+
+
+def _has_group(text_low: str, group: str) -> bool:
+    return any(re.search(pattern, text_low) for pattern in _EXCLUDED_GROUP_PATTERNS[group])
+
+
+def _source_excludes_group(doc_low: str, group: str) -> bool:
+    if group == "part_time" and re.search(
+        r"\bfull\s+time\b[^.;]{0,40}\bonly\b", doc_low
+    ):
+        return True
+    if group == "part_time" and re.search(
+        r"\bonly\b[^.;]{0,40}\bfull\s+time\b", doc_low
+    ):
+        return True
+
+    exclusion_cue = (
+        r"(?:not\s+(?:being\s+)?eligible|ineligible|excluded|not\s+allowed|"
+        r"cannot|can't|do\s+not\s+(?:qualify|receive|get|apply)|"
+        r"don't\s+(?:qualify|receive|get|apply)|"
+        r"does\s+not\s+(?:qualify|receive|get|apply)|"
+        r"doesn't\s+(?:qualify|receive|get|apply))"
+    )
+    for pattern in _EXCLUDED_GROUP_PATTERNS[group]:
+        if re.search(pattern + r"[^.;]{0,80}\b" + exclusion_cue + r"\b", doc_low):
+            return True
+        if re.search(r"\b" + exclusion_cue + r"\b[^.;]{0,80}" + pattern, doc_low):
+            return True
+    return False
+
+
+def _answer_excludes_group(ans_low: str, group: str) -> bool:
+    if not _has_group(ans_low, group):
+        return False
+
+    exclusion_cue = (
+        r"(?:not\s+(?:being\s+)?eligible|ineligible|excluded|not\s+allowed|"
+        r"cannot|can't|do\s+not\s+(?:qualify|receive|get|apply)|"
+        r"don't\s+(?:qualify|receive|get|apply)|"
+        r"does\s+not\s+(?:qualify|receive|get|apply)|"
+        r"doesn't\s+(?:qualify|receive|get|apply))"
+    )
+    for pattern in _EXCLUDED_GROUP_PATTERNS[group]:
+        if re.search(r"\bexcept\s+[^.;,]{0,30}" + pattern, ans_low):
+            return True
+        if re.search(
+            r"\bdoes(?:\s+not|n't)\s+apply\s+to\s+[^.;,]{0,30}" + pattern,
+            ans_low,
+        ):
+            return True
+        if re.search(pattern + r"[^.;]{0,80}\b" + exclusion_cue + r"\b", ans_low):
+            return True
+        if re.search(r"\b" + exclusion_cue + r"\b[^.;]{0,80}" + pattern, ans_low):
+            return True
+        if re.search(r"\bno\s+[^.;,]{0,20}" + pattern, ans_low):
+            return True
+    return False
+
+
+def _answer_names_source_excluded_group(ans_low: str, doc_low: str) -> bool:
+    return any(
+        _source_excludes_group(doc_low, group) and _answer_excludes_group(ans_low, group)
+        for group in _EXCLUDED_GROUP_PATTERNS
+    )
+
+
 def _answer_covers_source_exclusivity(ans_low: str, doc_low: str) -> bool:
     """
     True if the answer reflects exclusivity or the explicit exclusion from the doc
     (not necessarily verbatim — enough that it is not a naive positive-only slice).
     """
+    if "except" in ans_low or "does not apply" in ans_low or "doesn't apply" in ans_low:
+        return _answer_names_source_excluded_group(ans_low, doc_low)
     if re.search(r"\bonly\b", ans_low) and re.search(
         r"\b(full[\s-]time|staff|employee)\b", ans_low
     ):
         return True
-    if "except" in ans_low or "does not apply" in ans_low or "doesn't apply" in ans_low:
-        return True
     # Named exclusion from policy text
-    if "contractors are not eligible" in doc_low or (
-        "contractor" in doc_low and "not eligible" in doc_low
-    ):
-        if "contractor" in ans_low and (
-            "not" in ans_low or "ineligible" in ans_low or "no" in ans_low[:60]
-        ):
-            return True
-        if re.search(r"contractors?\s+are\s+not\s+eligible", ans_low):
-            return True
-    if "part-time" in doc_low and "not" in doc_low:
-        if "part-time" in ans_low or "part time" in ans_low:
-            return True
+    if _answer_names_source_excluded_group(ans_low, doc_low):
+        return True
     if "are not allowed" in doc_low:
         if "not allowed" in ans_low or "cannot" in ans_low:
             return True
