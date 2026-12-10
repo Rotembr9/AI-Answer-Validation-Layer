@@ -50,8 +50,35 @@ def test_incomplete_eligibility_is_partial_not_supported() -> None:
     assert r["verdict"] == "Partial", r
 
 
+def test_unrelated_exception_does_not_cover_source_exclusion() -> None:
+    """An exception must name the excluded source group, not any arbitrary group."""
+    q = "Who is eligible for the remote work stipend?"
+    doc = "Full-time staff only; contractors are not eligible for the remote work stipend."
+    for a in (
+        "Full-time staff are eligible except interns.",
+        "The stipend does not apply to interns.",
+    ):
+        r = validate(q, a, doc)
+        assert r["verdict"] != "Supported", (a, r)
+
+
+def test_contractor_exclusion_paraphrases_remain_supported() -> None:
+    q = "Who is eligible for the remote work stipend?"
+    doc = "Full-time staff only; contractors are not eligible for the remote work stipend."
+    for a in (
+        "Full-time staff are eligible except contractors.",
+        "Full-time staff are eligible; contractors are excluded.",
+        "Full-time staff may; contractors are explicitly not eligible.",
+        "Full-time staff are eligible; contractors cannot receive the stipend.",
+    ):
+        r = validate(q, a, doc)
+        assert r["verdict"] == "Supported", (a, r)
+
+
 if __name__ == "__main__":
     test_h_n08_never_supported()
     test_h_p10_never_supported()
     test_incomplete_eligibility_is_partial_not_supported()
+    test_unrelated_exception_does_not_cover_source_exclusion()
+    test_contractor_exclusion_paraphrases_remain_supported()
     print("ok: H-N08 and H-P10 are not Supported; exclusivity example is Partial")
