@@ -136,6 +136,7 @@ def contradiction_signals(
     joined_e = " ".join(e_tokens).lower()
     q_norm = question.lower().replace("-", " ")
     doc_low = document.lower()
+    raw_a_norm = answer.lower().replace("-", " ")
     # Tokenizer splits "non-urgent" → tokens "non", "urgent"; hyphen-normalize for substring rules.
     a_norm = joined_a.replace("-", " ")
     d_norm = doc_low.replace("-", " ")
@@ -158,7 +159,11 @@ def contradiction_signals(
 
     # Doc-level: contractors explicitly not eligible for stipend / reimbursement
     if "contractor" in joined_a:
-        if "contractors are not eligible" in doc_low and "not eligible" not in joined_a:
+        if (
+            "contractors are not eligible" in doc_low
+            and "not eligible" not in joined_a
+            and not _answer_has_excluded_group_cue(raw_a_norm, "contractor")
+        ):
             # Strong explicit lie about contractor eligibility (short affirmative answers)
             if "contractors are eligible" in joined_a or "yes," in joined_a[:40]:
                 penalty = max(penalty, 0.88)
@@ -307,6 +312,58 @@ def _source_has_exclusivity_marker(doc_low: str) -> bool:
     return False
 
 
+_GROUP_WORD_PATTERNS = {
+    "contractor": r"contractors?",
+    "part time": r"part\s+time",
+    "intern": r"interns?",
+}
+
+_GROUP_PATTERNS = {
+    group: rf"\b{pattern}\b" for group, pattern in _GROUP_WORD_PATTERNS.items()
+}
+
+_EXCLUSION_CUE_RE = re.compile(
+    r"\b("
+    r"not\s+(being\s+)?eligible|ineligible|not\s+allowed|cannot|can\s+not|can't|"
+    r"must\s+not|may\s+not|"
+    r"do\s+not\s+(qualify|receive|get|apply)|don't\s+(qualify|receive|get|apply)|"
+    r"does\s+not\s+(qualify|receive|get|apply)|doesn't\s+(qualify|receive|get|apply)|"
+    r"excluded|except"
+    r")\b",
+    re.IGNORECASE,
+)
+
+
+def _source_excluded_groups(doc_low: str) -> set[str]:
+    """Named groups that appear near an explicit source exclusion cue."""
+    out: set[str] = set()
+    doc_norm = doc_low.replace("-", " ")
+    for group, pattern in _GROUP_PATTERNS.items():
+        for match in re.finditer(pattern, doc_norm):
+            window = doc_norm[max(0, match.start() - 70) : match.end() + 70]
+            if _EXCLUSION_CUE_RE.search(window):
+                out.add(group)
+    return out
+
+
+def _answer_has_excluded_group_cue(ans_low: str, group: str) -> bool:
+    """Whether the answer names a group in a local exclusion/exception phrase."""
+    pattern = _GROUP_PATTERNS[group]
+    word_pattern = _GROUP_WORD_PATTERNS[group]
+    ans_norm = ans_low.replace("-", " ")
+    for match in re.finditer(pattern, ans_norm):
+        window = ans_norm[max(0, match.start() - 50) : match.end() + 50]
+        if _EXCLUSION_CUE_RE.search(window):
+            return True
+    if re.search(
+        rf"\bno\s+{word_pattern}\b(?:\s+\w+){{0,4}}\s+"
+        r"(eligible|qualif(?:y|ied)|allowed|receive|get)",
+        ans_norm,
+    ):
+        return True
+    return False
+
+
 def _answer_affirms_in_group_eligibility(ans_low: str) -> bool:
     """Positive framing of who qualifies (the risky pattern is positive-only + omission)."""
     if not re.search(
@@ -331,14 +388,15 @@ def _answer_covers_source_exclusivity(ans_low: str, doc_low: str) -> bool:
     ):
         return True
     if "except" in ans_low or "does not apply" in ans_low or "doesn't apply" in ans_low:
-        return True
+        return any(
+            _answer_has_excluded_group_cue(ans_low, group)
+            for group in _source_excluded_groups(doc_low)
+        )
     # Named exclusion from policy text
     if "contractors are not eligible" in doc_low or (
         "contractor" in doc_low and "not eligible" in doc_low
     ):
-        if "contractor" in ans_low and (
-            "not" in ans_low or "ineligible" in ans_low or "no" in ans_low[:60]
-        ):
+        if _answer_has_excluded_group_cue(ans_low, "contractor"):
             return True
         if re.search(r"contractors?\s+are\s+not\s+eligible", ans_low):
             return True
