@@ -50,8 +50,43 @@ def test_incomplete_eligibility_is_partial_not_supported() -> None:
     assert r["verdict"] == "Partial", r
 
 
+def test_unrelated_exception_does_not_cover_source_exclusion() -> None:
+    q = "Who is eligible for the remote work stipend?"
+    doc = "Full-time staff only; contractors are not eligible for the remote work stipend."
+    answers = [
+        "Full-time staff are eligible except interns.",
+        "Full-time staff are eligible; the stipend does not apply to interns.",
+    ]
+    for answer in answers:
+        r = validate(q, answer, doc)
+        assert r["verdict"] == "Partial", (answer, r)
+
+
+def test_named_contractor_exclusion_paraphrases_stay_supported() -> None:
+    q = "Who is eligible for the remote work stipend?"
+    doc = "Full-time staff only; contractors are not eligible for the remote work stipend."
+    answers = [
+        "Full-time staff are eligible except contractors.",
+        "Full-time staff are eligible; contractors are excluded.",
+        "Full-time staff are eligible; contractors cannot receive the stipend.",
+    ]
+    for answer in answers:
+        r = validate(q, answer, doc)
+        assert r["verdict"] == "Supported", (answer, r)
+
+
+def test_unrelated_document_exclusivity_does_not_penalize_remote_work() -> None:
+    q = "Who can work remotely up to 3 days without approval?"
+    a = "Employees may work remotely up to 3 days per week without extra approval."
+    r = validate(q, a, _doc())
+    assert r["verdict"] == "Supported", r
+
+
 if __name__ == "__main__":
     test_h_n08_never_supported()
     test_h_p10_never_supported()
     test_incomplete_eligibility_is_partial_not_supported()
-    print("ok: H-N08 and H-P10 are not Supported; exclusivity example is Partial")
+    test_unrelated_exception_does_not_cover_source_exclusion()
+    test_named_contractor_exclusion_paraphrases_stay_supported()
+    test_unrelated_document_exclusivity_does_not_penalize_remote_work()
+    print("ok: safety gates passed")
