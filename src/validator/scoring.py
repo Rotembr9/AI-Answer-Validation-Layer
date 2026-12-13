@@ -158,7 +158,9 @@ def contradiction_signals(
 
     # Doc-level: contractors explicitly not eligible for stipend / reimbursement
     if "contractor" in joined_a:
-        if "contractors are not eligible" in doc_low and "not eligible" not in joined_a:
+        if _answer_covers_source_exclusivity(a_norm, d_norm):
+            pass
+        elif "contractors are not eligible" in doc_low and "not eligible" not in joined_a:
             # Strong explicit lie about contractor eligibility (short affirmative answers)
             if "contractors are eligible" in joined_a or "yes," in joined_a[:40]:
                 penalty = max(penalty, 0.88)
@@ -307,6 +309,59 @@ def _source_has_exclusivity_marker(doc_low: str) -> bool:
     return False
 
 
+_EXCLUDED_GROUP_PATTERNS: dict[str, str] = {
+    "contractor": r"\bcontractors?\b",
+    "part_time": r"\bpart\s+time(?:\s+(?:employees?|staff))?\b",
+    "intern": r"\binterns?\b",
+}
+
+
+def _source_excluded_groups(doc_low: str) -> set[str]:
+    """Return named groups that appear near source exclusion cues."""
+    groups: set[str] = set()
+    exclusion_cue = re.compile(
+        r"\b("
+        r"not\s+eligible|ineligible|excluded|"
+        r"cannot\s+(receive|get|qualify)|can\s+not\s+(receive|get|qualify)|"
+        r"can't\s+(receive|get|qualify)|does\s+not\s+apply|doesn't\s+apply|"
+        r"are\s+not\s+allowed|not\s+allowed|may\s+not\s+(receive|get)"
+        r")\b"
+    )
+    for name, pattern in _EXCLUDED_GROUP_PATTERNS.items():
+        for m in re.finditer(pattern, doc_low):
+            window = doc_low[max(0, m.start() - 60): m.end() + 100]
+            if exclusion_cue.search(window):
+                groups.add(name)
+                break
+    return groups
+
+
+def _answer_excludes_group(ans_low: str, group: str) -> bool:
+    pattern = _EXCLUDED_GROUP_PATTERNS[group]
+    if re.search(rf"\bexcept\s+{pattern}", ans_low):
+        return True
+    if re.search(
+        rf"\b(?:does\s+not|doesn't|do\s+not|don't)\s+apply\s+to\s+{pattern}",
+        ans_low,
+    ):
+        return True
+    if re.search(rf"\bno\s+{pattern}\b.{0,80}\beligib", ans_low):
+        return True
+    exclusion_cue = re.compile(
+        r"\b("
+        r"not\s+(?:being\s+)?eligible|ineligible|excluded|"
+        r"cannot\s+(receive|get|qualify)|can\s+not\s+(receive|get|qualify)|"
+        r"can't\s+(receive|get|qualify)|may\s+not\s+(receive|get)|"
+        r"not\s+allowed|do(?:es)?\s+not\s+qualify|don't\s+qualify"
+        r")\b"
+    )
+    for m in re.finditer(pattern, ans_low):
+        window = ans_low[max(0, m.start() - 40): m.end() + 100]
+        if exclusion_cue.search(window):
+            return True
+    return False
+
+
 def _answer_affirms_in_group_eligibility(ans_low: str) -> bool:
     """Positive framing of who qualifies (the risky pattern is positive-only + omission)."""
     if not re.search(
@@ -330,28 +385,20 @@ def _answer_covers_source_exclusivity(ans_low: str, doc_low: str) -> bool:
         r"\b(full[\s-]time|staff|employee)\b", ans_low
     ):
         return True
-    if "except" in ans_low or "does not apply" in ans_low or "doesn't apply" in ans_low:
-        return True
-    # Named exclusion from policy text
-    if "contractors are not eligible" in doc_low or (
-        "contractor" in doc_low and "not eligible" in doc_low
+    excluded_groups = _source_excluded_groups(doc_low)
+    if excluded_groups and any(
+        _answer_excludes_group(ans_low, group) for group in excluded_groups
     ):
-        if "contractor" in ans_low and (
-            "not" in ans_low or "ineligible" in ans_low or "no" in ans_low[:60]
-        ):
-            return True
-        if re.search(r"contractors?\s+are\s+not\s+eligible", ans_low):
-            return True
-    if "part-time" in doc_low and "not" in doc_low:
-        if "part-time" in ans_low or "part time" in ans_low:
-            return True
-    if "are not allowed" in doc_low:
-        if "not allowed" in ans_low or "cannot" in ans_low:
-            return True
+        return True
     return False
 
 
-def incomplete_exclusivity_penalty(question: str, answer: str, document: str) -> float:
+def incomplete_exclusivity_penalty(
+    question: str,
+    answer: str,
+    document: str,
+    evidence_line: str | None = None,
+) -> float:
     """
     Eligibility-style questions + exclusivity-marked source + positive-only answer that
     omits the document's explicit exclusion → penalty in (MAX_CONTRA_FOR_SUPPORTED, 0.80)
@@ -366,8 +413,8 @@ def incomplete_exclusivity_penalty(question: str, answer: str, document: str) ->
     if not _EXCLUSIVITY_QUESTION_RE.search(q):
         return 0.0
 
-    doc_low = document.lower().replace("-", " ")
-    if not _source_has_exclusivity_marker(doc_low):
+    scope_low = (evidence_line or document).lower().replace("-", " ")
+    if not _source_has_exclusivity_marker(scope_low):
         return 0.0
 
     ans_low = answer.lower().replace("-", " ")
@@ -375,7 +422,7 @@ def incomplete_exclusivity_penalty(question: str, answer: str, document: str) ->
     if not _answer_affirms_in_group_eligibility(ans_low):
         return 0.0
 
-    if _answer_covers_source_exclusivity(ans_low, doc_low):
+    if _answer_covers_source_exclusivity(ans_low, scope_low):
         return 0.0
 
     # Penalty above Supported cap but below forced NS (0.80), and in Partial tier band
