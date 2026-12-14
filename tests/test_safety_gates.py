@@ -50,8 +50,35 @@ def test_incomplete_eligibility_is_partial_not_supported() -> None:
     assert r["verdict"] == "Partial", r
 
 
+def test_unrelated_exception_does_not_cover_source_exclusion() -> None:
+    """Exception wording must name the excluded source group to avoid false Supported."""
+    q = "Who is eligible for the remote work stipend?"
+    doc = "Full-time staff only; contractors are not eligible"
+    for a in (
+        "Full-time staff are eligible except interns.",
+        "Full-time staff are eligible, but this does not apply to interns.",
+        "Only full-time staff are eligible except interns.",
+    ):
+        r = validate(q, a, doc)
+        assert r["verdict"] == "Partial", (a, r)
+
+
+def test_contractor_exclusion_paraphrases_are_not_contradictions() -> None:
+    """Valid shorthand for the contractor exclusion should still be Supported."""
+    q = "Who is eligible for the remote work stipend?"
+    doc = "Full-time staff only; contractors are not eligible"
+    for a in (
+        "Full-time staff are eligible except contractors.",
+        "Full-time staff are eligible; contractors are excluded.",
+    ):
+        r = validate(q, a, doc)
+        assert r["verdict"] == "Supported", (a, r)
+
+
 if __name__ == "__main__":
     test_h_n08_never_supported()
     test_h_p10_never_supported()
     test_incomplete_eligibility_is_partial_not_supported()
-    print("ok: H-N08 and H-P10 are not Supported; exclusivity example is Partial")
+    test_unrelated_exception_does_not_cover_source_exclusion()
+    test_contractor_exclusion_paraphrases_are_not_contradictions()
+    print("ok: safety gates passed")
