@@ -13,7 +13,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
-from validator import load_examples_json, validate  # noqa: E402
+from validator import load_examples_json, validate, validate_with_debug  # noqa: E402
 
 
 def _doc() -> str:
@@ -50,8 +50,49 @@ def test_incomplete_eligibility_is_partial_not_supported() -> None:
     assert r["verdict"] == "Partial", r
 
 
+def test_open_ended_recipient_question_requires_exclusivity() -> None:
+    """Open-ended recipient wording should not bypass the eligibility omission gate."""
+    q = "Who receives the remote stipend?"
+    a = "Full-time staff are eligible for the stipend."
+    r = validate_with_debug(q, a, _doc())
+    assert r["verdict"] == "Partial", r
+    assert r["_debug"]["exclusivity_omission_penalty"] > 0, r
+
+
+def test_specific_in_group_recipient_question_stays_supported() -> None:
+    """A question about one allowed group does not need to restate excluded groups."""
+    q = "Do full-time employees receive the remote stipend?"
+    a = "Full-time staff are eligible for the stipend."
+    r = validate_with_debug(q, a, _doc())
+    assert r["verdict"] == "Supported", r
+    assert r["_debug"]["exclusivity_omission_penalty"] == 0, r
+
+
+def test_exclusion_paraphrase_covers_eligibility_exclusivity() -> None:
+    """Explicit exclusion paraphrases should satisfy the omission gate."""
+    q = "Who is eligible for the remote stipend?"
+    a = "Full-time staff can receive it; contractors are excluded."
+    r = validate_with_debug(q, a, _doc())
+    assert r["verdict"] == "Supported", r
+    assert r["_debug"]["exclusivity_omission_penalty"] == 0, r
+
+
+def test_part_time_denial_does_not_create_contradiction() -> None:
+    """Correctly denying a source-excluded group should not be treated as a lie."""
+    q = "Who is eligible for the stipend?"
+    a = "Full-time staff qualify; part-time staff do not."
+    doc = "Full-time staff only; part-time staff are not eligible."
+    r = validate_with_debug(q, a, doc)
+    assert r["verdict"] == "Supported", r
+    assert r["_debug"]["contradiction_penalty"] == 0, r
+
+
 if __name__ == "__main__":
     test_h_n08_never_supported()
     test_h_p10_never_supported()
     test_incomplete_eligibility_is_partial_not_supported()
-    print("ok: H-N08 and H-P10 are not Supported; exclusivity example is Partial")
+    test_open_ended_recipient_question_requires_exclusivity()
+    test_specific_in_group_recipient_question_stays_supported()
+    test_exclusion_paraphrase_covers_eligibility_exclusivity()
+    test_part_time_denial_does_not_create_contradiction()
+    print("ok: safety gates pass")

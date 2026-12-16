@@ -119,6 +119,15 @@ def number_match_score(answer: str, document: str) -> tuple[float, bool]:
     return hits / len(an), unknown
 
 
+def _mentions_group_denial(text: str, group_pattern: str) -> bool:
+    """Whether text says the named group is excluded/ineligible."""
+    denial = r"(?:not|ineligible|cannot|can't|do\s+not|does\s+not|don't|doesn't|no|excluded)"
+    return bool(
+        re.search(rf"\b{group_pattern}\b.{{0,50}}\b{denial}\b", text)
+        or re.search(rf"\b{denial}\b.{{0,50}}\b{group_pattern}\b", text)
+    )
+
+
 def contradiction_signals(
     answer: str,
     top_evidence_line: str,
@@ -221,7 +230,10 @@ def contradiction_signals(
 
     # Part-time stipend eligibility vs full-time-only policy (holdout H-N01)
     if ("part-time" in q_norm or "part time" in q_norm or "part-time" in a_norm or "part time" in a_norm):
-        if any(w in a_norm for w in ("qualify", "eligible", "same", "everyone")):
+        if (
+            any(w in a_norm for w in ("qualify", "eligible", "same", "everyone"))
+            and not _mentions_group_denial(a_norm, r"part\s+time")
+        ):
             if "full-time staff only" in doc_low or ("full-time" in doc_low and "only" in doc_low):
                 penalty = max(penalty, 0.88)
 
@@ -274,14 +286,22 @@ def contradiction_signals(
 
 # Questions where a paired allow/deny or “only” constraint is typically essential.
 _EXCLUSIVITY_QUESTION_RE = re.compile(
-    r"\b("
-    r"eligib|requirement|permission|qualif|"
-    r"who\s+(can|may|is|are)|"
-    r"\blimits?\b|restrict|"
-    r"allowed|"
-    r"stipend\s+for\s+whom|who\s+gets"
-    r")\b",
-    re.IGNORECASE,
+    r"""
+    \b(
+        eligibility|requirements?|qualifications?|permissions?|
+        who\s+(?:can|may|is|are|gets?|receives?|qualif(?:y|ies))|
+        who\s+(?:is|are)\s+eligible|
+        which\s+(?:\w+\s+){0,3}(?:employees?|staff|workers?|people|groups?|roles?)\s+
+            (?:can|may|gets?|receives?|qualif(?:y|ies)|are\s+eligible)|
+        what\s+(?:\w+\s+){0,3}(?:employees?|staff|workers?|people|groups?|roles?)\s+
+            (?:can|may|gets?|receives?|qualif(?:y|ies)|are\s+eligible)|
+        list\s+(?:the\s+)?(?:employees?|staff|workers?|people|groups?|roles?).{0,40}
+            (?:receives?|gets?|qualif(?:y|ies)|eligible)|
+        limits?|restrict(?:ion|ions|ed)?|allowed|
+        stipend\s+for\s+whom|who\s+gets?
+    )\b
+    """,
+    re.IGNORECASE | re.VERBOSE,
 )
 
 # Source cues that the policy states exclusivity or explicit non-eligibility.
@@ -336,14 +356,12 @@ def _answer_covers_source_exclusivity(ans_low: str, doc_low: str) -> bool:
     if "contractors are not eligible" in doc_low or (
         "contractor" in doc_low and "not eligible" in doc_low
     ):
-        if "contractor" in ans_low and (
-            "not" in ans_low or "ineligible" in ans_low or "no" in ans_low[:60]
-        ):
+        if _mentions_group_denial(ans_low, r"contractors?"):
             return True
         if re.search(r"contractors?\s+are\s+not\s+eligible", ans_low):
             return True
-    if "part-time" in doc_low and "not" in doc_low:
-        if "part-time" in ans_low or "part time" in ans_low:
+    if "part time" in doc_low and "not" in doc_low:
+        if _mentions_group_denial(ans_low, r"part\s+time"):
             return True
     if "are not allowed" in doc_low:
         if "not allowed" in ans_low or "cannot" in ans_low:
