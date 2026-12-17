@@ -50,8 +50,31 @@ def test_incomplete_eligibility_is_partial_not_supported() -> None:
     assert r["verdict"] == "Partial", r
 
 
+def test_wrong_exception_target_does_not_cover_contractor_exclusion() -> None:
+    """An unrelated exception must not satisfy the source's contractor exclusion."""
+    q = "Who is eligible for the remote work stipend?"
+    a = "Full-time staff are eligible except interns."
+    r = validate(q, a, _doc())
+    assert r["verdict"] == "Partial", r
+
+
+def test_contractor_exclusion_paraphrase_is_supported() -> None:
+    """Contractor-specific exception wording covers the source exclusion."""
+    q = "Who is eligible for the remote work stipend?"
+    answers = [
+        "Full-time staff are eligible except contractors.",
+        "Full-time staff are eligible; contractors are excluded.",
+        "Full-time staff are eligible; contractors cannot receive the stipend.",
+    ]
+    for a in answers:
+        r = validate(q, a, _doc())
+        assert r["verdict"] == "Supported", r
+
+
 if __name__ == "__main__":
     test_h_n08_never_supported()
     test_h_p10_never_supported()
     test_incomplete_eligibility_is_partial_not_supported()
-    print("ok: H-N08 and H-P10 are not Supported; exclusivity example is Partial")
+    test_wrong_exception_target_does_not_cover_contractor_exclusion()
+    test_contractor_exclusion_paraphrase_is_supported()
+    print("ok: safety gates and eligibility exclusivity regressions pass")
