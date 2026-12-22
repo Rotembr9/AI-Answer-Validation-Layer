@@ -136,6 +136,7 @@ def contradiction_signals(
     joined_e = " ".join(e_tokens).lower()
     q_norm = question.lower().replace("-", " ")
     doc_low = document.lower()
+    ans_low = answer.lower().replace("-", " ")
     # Tokenizer splits "non-urgent" → tokens "non", "urgent"; hyphen-normalize for substring rules.
     a_norm = joined_a.replace("-", " ")
     d_norm = doc_low.replace("-", " ")
@@ -158,7 +159,7 @@ def contradiction_signals(
 
     # Doc-level: contractors explicitly not eligible for stipend / reimbursement
     if "contractor" in joined_a:
-        if "contractors are not eligible" in doc_low and "not eligible" not in joined_a:
+        if _source_excludes_contractors(d_norm) and not _answer_excludes_contractors(ans_low):
             # Strong explicit lie about contractor eligibility (short affirmative answers)
             if "contractors are eligible" in joined_a or "yes," in joined_a[:40]:
                 penalty = max(penalty, 0.88)
@@ -321,6 +322,40 @@ def _answer_affirms_in_group_eligibility(ans_low: str) -> bool:
     return True
 
 
+def _source_excludes_contractors(doc_low: str) -> bool:
+    return (
+        "contractors are not eligible" in doc_low
+        or re.search(r"\bcontractors?\b.{0,80}\bnot\s+eligible\b", doc_low) is not None
+        or re.search(r"\bnot\s+eligible\b.{0,80}\bcontractors?\b", doc_low) is not None
+        or re.search(r"\bcontractors?\b.{0,50}\bcannot\b", doc_low) is not None
+        or re.search(r"\bcontractors?\b.{0,50}\b(excluded|ineligible)\b", doc_low) is not None
+    )
+
+
+def _answer_excludes_contractors(ans_low: str) -> bool:
+    """Recognize common paraphrases of the source contractor exclusion."""
+    return any(
+        re.search(pattern, ans_low) is not None
+        for pattern in (
+            r"\b(except|excluding)\s+contractors?\b",
+            r"\bdoes\s+not\s+apply\s+to\s+contractors?\b",
+            r"\bdoesn't\s+apply\s+to\s+contractors?\b",
+            r"\bcontractors?\b.{0,60}\b(not\s+eligible|ineligible|excluded)\b",
+            r"\bcontractors?\b.{0,60}\b(cannot|can't)\s+(receive|get|claim|qualify)",
+            r"\bcontractors?\b.{0,60}\bnot\s+(receive|get|reimbursed|allowed)",
+        )
+    )
+
+
+def _answer_names_source_excluded_group(ans_low: str, doc_low: str) -> bool:
+    if _source_excludes_contractors(doc_low) and "contractor" in ans_low:
+        return True
+    if "part time" in doc_low and "not" in doc_low:
+        if "part time" in ans_low or "part-time" in ans_low:
+            return True
+    return False
+
+
 def _answer_covers_source_exclusivity(ans_low: str, doc_low: str) -> bool:
     """
     True if the answer reflects exclusivity or the explicit exclusion from the doc
@@ -331,16 +366,10 @@ def _answer_covers_source_exclusivity(ans_low: str, doc_low: str) -> bool:
     ):
         return True
     if "except" in ans_low or "does not apply" in ans_low or "doesn't apply" in ans_low:
-        return True
+        return _answer_names_source_excluded_group(ans_low, doc_low)
     # Named exclusion from policy text
-    if "contractors are not eligible" in doc_low or (
-        "contractor" in doc_low and "not eligible" in doc_low
-    ):
-        if "contractor" in ans_low and (
-            "not" in ans_low or "ineligible" in ans_low or "no" in ans_low[:60]
-        ):
-            return True
-        if re.search(r"contractors?\s+are\s+not\s+eligible", ans_low):
+    if _source_excludes_contractors(doc_low):
+        if _answer_excludes_contractors(ans_low):
             return True
     if "part-time" in doc_low and "not" in doc_low:
         if "part-time" in ans_low or "part time" in ans_low:
