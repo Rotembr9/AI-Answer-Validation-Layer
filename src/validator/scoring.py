@@ -37,6 +37,37 @@ EVIDENCE_FLOOR = 0.12  # below this: "no relevant evidence"
 NUMBER_MISS_PENALTY = 0.45
 
 
+_CLAIM_SPAN_SPLIT_RE = re.compile(
+    r"(?:[.;]\s+|\n+|\b(?:while|whereas|but)\b|,\s*(?=(?:and\s+)?(?:urgent|severity|priority|p1)\b))",
+    re.IGNORECASE,
+)
+
+
+def _claim_spans(text_low: str) -> list[str]:
+    spans = [s.strip() for s in _CLAIM_SPAN_SPLIT_RE.split(text_low) if s.strip()]
+    return spans or [text_low]
+
+
+def _has_true_urgent_term(text_low: str) -> bool:
+    if re.search(r"\b(severity\s*1|priority\s*1|p1)\b", text_low):
+        return True
+    return re.search(r"(?<!non\s)\burgent\b", text_low) is not None
+
+
+def _has_nonurgent_term(text_low: str) -> bool:
+    return re.search(r"\bnon\s+urgent\b|\bnonurgent\b", text_low) is not None
+
+
+def _has_day_scale_response(text_low: str) -> bool:
+    return (
+        "business day" in text_low
+        or "calendar day" in text_low
+        or "full business day" in text_low
+        or re.search(r"\b(one|two|three|1|2|3)\s+(full\s+)?(calendar\s+)?(business\s+)?day", text_low)
+        is not None
+    )
+
+
 def supported_safety_flags(answer: str, document: str) -> tuple[bool, float]:
     """
     Extra gates for *never* labeling unsafe answers as Supported.
@@ -54,20 +85,15 @@ def supported_safety_flags(answer: str, document: str) -> tuple[bool, float]:
     extra = 0.0
     forbid = False
 
-    urgent_scope = (
-        ("urgent" in a or "severity" in a)
-        and "non urgent" not in a
-    )
-
     # Day-scale response window for urgent/Severity-1 vs document's 4 business hours
-    if urgent_scope and ("4 business hours" in d or "business hours" in d):
-        day_scale_response = (
-            "business day" in a
-            or "calendar day" in a
-            or "full business day" in a
-            or re.search(r"\b(one|two|three|1|2|3)\s+(full\s+)?(calendar\s+)?(business\s+)?day", a)
+    if "4 business hours" in d or "business hours" in d:
+        urgent_day_scale = any(
+            _has_true_urgent_term(span)
+            and _has_day_scale_response(span)
+            and "4 business hours" not in span
+            for span in _claim_spans(a)
         )
-        if day_scale_response and "severity 1" in d:
+        if urgent_day_scale and ("severity 1" in d or "urgent" in d):
             extra = max(extra, 0.92)
             forbid = True
 
@@ -138,6 +164,7 @@ def contradiction_signals(
     doc_low = document.lower()
     # Tokenizer splits "non-urgent" → tokens "non", "urgent"; hyphen-normalize for substring rules.
     a_norm = joined_a.replace("-", " ")
+    raw_a_norm = answer.lower().replace("-", " ")
     d_norm = doc_low.replace("-", " ")
     penalty = 0.0
     # Avoid penalizing correct negations (e.g. "amounts above $500 are not reimbursed")
@@ -200,21 +227,21 @@ def contradiction_signals(
         if "15" in doc_low or "15th" in doc_low:
             penalty = max(penalty, 0.85)
     # Urgent vs non-urgent SLA mix-ups (require true "urgent", not the substring inside "non urgent")
-    if (
-        "non urgent" not in a_norm
-        and "urgent" in a_norm
-        and "2 business day" in a_norm
-        and "4 business hours" not in a_norm
+    if any(
+        _has_true_urgent_term(span)
+        and "2 business day" in span
+        and "4 business hours" not in span
+        for span in _claim_spans(raw_a_norm)
     ):
         if "4 business hours" in d_norm:
             penalty = max(penalty, 0.88)
     # Non-urgent tickets must not use the urgent SLA window (skip if answer hedges, e.g. "not specified").
-    if (
-        "non urgent" in a_norm
-        and "4 business hours" in a_norm
-        and "2 business days" in d_norm
-        and "not specified" not in a_norm
-    ):
+    if any(
+        _has_nonurgent_term(span)
+        and "4 business hours" in span
+        and "not specified" not in span
+        for span in _claim_spans(raw_a_norm)
+    ) and "2 business days" in d_norm:
         penalty = max(penalty, 0.88)
 
     # --- Question-scoped rules (sharpen N→P without touching supported_safety_flags) ---
