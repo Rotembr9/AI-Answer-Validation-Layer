@@ -158,7 +158,7 @@ def contradiction_signals(
 
     # Doc-level: contractors explicitly not eligible for stipend / reimbursement
     if "contractor" in joined_a:
-        if "contractors are not eligible" in doc_low and "not eligible" not in joined_a:
+        if _source_excludes_contractors(doc_low) and not _answer_mentions_contractor_exclusion(a_norm):
             # Strong explicit lie about contractor eligibility (short affirmative answers)
             if "contractors are eligible" in joined_a or "yes," in joined_a[:40]:
                 penalty = max(penalty, 0.88)
@@ -307,6 +307,49 @@ def _source_has_exclusivity_marker(doc_low: str) -> bool:
     return False
 
 
+def _source_excludes_contractors(doc_low: str) -> bool:
+    if "contractor" not in doc_low:
+        return False
+    return any(
+        phrase in doc_low
+        for phrase in (
+            "contractors are not eligible",
+            "contractors not eligible",
+            "contractors are ineligible",
+            "contractors cannot",
+            "contractors can not",
+            "contractors are not allowed",
+            "contractors are excluded",
+        )
+    ) or ("not eligible" in doc_low and "contractor" in doc_low)
+
+
+def _answer_mentions_contractor_exclusion(ans_low: str) -> bool:
+    if "contractor" not in ans_low:
+        return False
+    contractor = r"contractors?"
+    denial_after_group = (
+        rf"{contractor}\b[^.;,]{{0,50}}\b("
+        r"not\s+(?:being\s+)?eligible|ineligible|excluded|not\s+allowed|"
+        r"not\s+reimbursed|cannot|can't|can\s+not|"
+        r"do\s+not\s+(?:qualify|receive|get)|don't\s+(?:qualify|receive|get)"
+        r")\b"
+    )
+    no_group_affirmation = (
+        rf"\bno\s+{contractor}\b[^.;,]{{0,50}}\b"
+        r"(eligible|qualif(?:y|ies)|receive|get|reimbursed)\b"
+    )
+    exception_names_group = (
+        rf"\b(except|excluding|other\s+than)\s+{contractor}\b|"
+        rf"\b(does\s+not|doesn't|do\s+not|don't)\s+apply\s+to\s+{contractor}\b"
+    )
+    return bool(
+        re.search(denial_after_group, ans_low)
+        or re.search(no_group_affirmation, ans_low)
+        or re.search(exception_names_group, ans_low)
+    )
+
+
 def _answer_affirms_in_group_eligibility(ans_low: str) -> bool:
     """Positive framing of who qualifies (the risky pattern is positive-only + omission)."""
     if not re.search(
@@ -330,18 +373,9 @@ def _answer_covers_source_exclusivity(ans_low: str, doc_low: str) -> bool:
         r"\b(full[\s-]time|staff|employee)\b", ans_low
     ):
         return True
-    if "except" in ans_low or "does not apply" in ans_low or "doesn't apply" in ans_low:
-        return True
     # Named exclusion from policy text
-    if "contractors are not eligible" in doc_low or (
-        "contractor" in doc_low and "not eligible" in doc_low
-    ):
-        if "contractor" in ans_low and (
-            "not" in ans_low or "ineligible" in ans_low or "no" in ans_low[:60]
-        ):
-            return True
-        if re.search(r"contractors?\s+are\s+not\s+eligible", ans_low):
-            return True
+    if _source_excludes_contractors(doc_low) and _answer_mentions_contractor_exclusion(ans_low):
+        return True
     if "part-time" in doc_low and "not" in doc_low:
         if "part-time" in ans_low or "part time" in ans_low:
             return True
