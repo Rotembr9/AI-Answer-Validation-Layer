@@ -37,6 +37,66 @@ EVIDENCE_FLOOR = 0.12  # below this: "no relevant evidence"
 NUMBER_MISS_PENALTY = 0.45
 
 
+def _rule_text(text: str) -> str:
+    """Normalize variants that safety rules must treat identically."""
+    text = text.lower().replace("-", " ")
+    text = re.sub(r"\bnonurgent\b", "non urgent", text)
+    return re.sub(r"\s+", " ", text).strip()
+
+
+def _claim_spans(text: str) -> list[str]:
+    """Sentence/clause chunks so a correct clause cannot hide a wrong one."""
+    norm = _rule_text(text)
+    return [p.strip() for p in re.split(r"(?:[.;!?]\s+|\n+)", norm) if p.strip()]
+
+
+def _has_urgent_scope(text: str) -> bool:
+    """Urgent/Severity/P1 wording, excluding the urgent inside "non urgent"."""
+    t = _rule_text(text)
+    return bool(
+        re.search(r"(?<!non )\burgent\b", t)
+        or re.search(r"\bseverity\s*1\b", t)
+        or re.search(r"\bpriority\s*1\b", t)
+        or re.search(r"\bp\s*1\b", t)
+    )
+
+
+def _has_nonurgent_scope(text: str) -> bool:
+    return "non urgent" in _rule_text(text)
+
+
+def _doc_has_urgent_hour_sla(doc_norm: str) -> bool:
+    return _has_urgent_scope(doc_norm) and "business hours" in doc_norm
+
+
+def _has_day_scale_response(text: str) -> bool:
+    t = _rule_text(text)
+    return bool(
+        "business day" in t
+        or "calendar day" in t
+        or "full business day" in t
+        or re.search(
+            r"\b(one|two|three|1|2|3)\s+(full\s+)?(calendar\s+)?(business\s+)?days?\b",
+            t,
+        )
+    )
+
+
+def _answer_has_contractor_exclusion(ans_low: str) -> bool:
+    if "contractor" not in ans_low:
+        return False
+    patterns = (
+        r"\bcontractors?\s+(are\s+)?(?:\w+\s+)?(not\s+eligible|ineligible|excluded|not\s+allowed)\b",
+        r"\bcontractors?\s+not\s+being\s+eligible\b",
+        r"\bcontractors?\s+(cannot|can't|may\s+not|do\s+not|don't|does\s+not|doesn't)\s+"
+        r"(receive|get|qualify|be\s+eligible)",
+        r"\bexcept\s+contractors?\b",
+        r"\bdoes\s+not\s+apply\s+to\s+contractors?\b",
+        r"\bdoesn't\s+apply\s+to\s+contractors?\b",
+    )
+    return any(re.search(p, ans_low) for p in patterns)
+
+
 def supported_safety_flags(answer: str, document: str) -> tuple[bool, float]:
     """
     Extra gates for *never* labeling unsafe answers as Supported.
@@ -49,37 +109,33 @@ def supported_safety_flags(answer: str, document: str) -> tuple[bool, float]:
     - Urgent / Severity-1 window stated in *days* when the policy gives *hours* (H-N08-style).
     - Claiming the policy omits an urgent SLA when 4 business hours is stated (H-P10-style).
     """
-    a = answer.lower().replace("-", " ")
-    d = document.lower().replace("-", " ")
+    a = _rule_text(answer)
+    d = _rule_text(document)
     extra = 0.0
     forbid = False
 
-    urgent_scope = (
-        ("urgent" in a or "severity" in a)
-        and "non urgent" not in a
-    )
-
     # Day-scale response window for urgent/Severity-1 vs document's 4 business hours
-    if urgent_scope and ("4 business hours" in d or "business hours" in d):
-        day_scale_response = (
-            "business day" in a
-            or "calendar day" in a
-            or "full business day" in a
-            or re.search(r"\b(one|two|three|1|2|3)\s+(full\s+)?(calendar\s+)?(business\s+)?day", a)
-        )
-        if day_scale_response and "severity 1" in d:
-            extra = max(extra, 0.92)
-            forbid = True
+    if _doc_has_urgent_hour_sla(d):
+        for span in _claim_spans(a):
+            if _has_urgent_scope(span) and _has_day_scale_response(span):
+                extra = max(extra, 0.92)
+                forbid = True
 
     # Answer denies the policy defines urgent SLA when it does (H-P10-style).
-    denial = re.search(
-        r"\b(does not|don't|do not|doesn't)\s+(give|list|state|define|specify|mention)",
-        a,
-    )
-    if denial and ("urgent" in a or "severity" in a):
-        if ("window" in a or "timeframe" in a or "hours" in a) and "4 business hours" in d:
-            extra = max(extra, 0.76)
-            forbid = True
+    for span in _claim_spans(a):
+        denial = re.search(
+            r"\b(does not|don't|do not|doesn't)\s+(give|list|state|define|specify|mention)",
+            span,
+        )
+        if denial and _has_urgent_scope(span):
+            if (
+                "window" in span
+                or "timeframe" in span
+                or "hours" in span
+                or "sla" in span
+            ) and _doc_has_urgent_hour_sla(d):
+                extra = max(extra, 0.76)
+                forbid = True
 
     return forbid, extra
 
@@ -134,11 +190,10 @@ def contradiction_signals(
     e_tokens = tu.tokenize(top_evidence_line)
     joined_a = " ".join(a_tokens).lower()
     joined_e = " ".join(e_tokens).lower()
-    q_norm = question.lower().replace("-", " ")
+    q_norm = _rule_text(question)
     doc_low = document.lower()
-    # Tokenizer splits "non-urgent" → tokens "non", "urgent"; hyphen-normalize for substring rules.
-    a_norm = joined_a.replace("-", " ")
-    d_norm = doc_low.replace("-", " ")
+    a_norm = _rule_text(answer)
+    d_norm = _rule_text(document)
     penalty = 0.0
     # Avoid penalizing correct negations (e.g. "amounts above $500 are not reimbursed")
     # where the matched line is phrased positively but is the same rule.
@@ -153,12 +208,12 @@ def contradiction_signals(
 
     # Contractor eligibility: explicit mismatch patterns
     if "contractor" in joined_a and "eligible" in joined_a and "full-time" in joined_e:
-        if "not" not in joined_a and "only" in joined_e:
+        if not _answer_has_contractor_exclusion(a_norm) and "only" in joined_e:
             penalty = max(penalty, 0.9)
 
     # Doc-level: contractors explicitly not eligible for stipend / reimbursement
     if "contractor" in joined_a:
-        if "contractors are not eligible" in doc_low and "not eligible" not in joined_a:
+        if "contractors are not eligible" in d_norm and not _answer_has_contractor_exclusion(a_norm):
             # Strong explicit lie about contractor eligibility (short affirmative answers)
             if "contractors are eligible" in joined_a or "yes," in joined_a[:40]:
                 penalty = max(penalty, 0.88)
@@ -199,23 +254,21 @@ def contradiction_signals(
     if "last day" in joined_a and "month" in joined_a:
         if "15" in doc_low or "15th" in doc_low:
             penalty = max(penalty, 0.85)
-    # Urgent vs non-urgent SLA mix-ups (require true "urgent", not the substring inside "non urgent")
-    if (
-        "non urgent" not in a_norm
-        and "urgent" in a_norm
-        and "2 business day" in a_norm
-        and "4 business hours" not in a_norm
-    ):
-        if "4 business hours" in d_norm:
-            penalty = max(penalty, 0.88)
+    # Urgent vs non-urgent SLA mix-ups are checked per clause; a correct non-urgent
+    # clause must not mask a wrong urgent/P1 day-scale clause.
+    if _doc_has_urgent_hour_sla(d_norm):
+        for span in _claim_spans(answer):
+            if _has_urgent_scope(span) and _has_day_scale_response(span) and "4 business hours" not in span:
+                penalty = max(penalty, 0.88)
     # Non-urgent tickets must not use the urgent SLA window (skip if answer hedges, e.g. "not specified").
-    if (
-        "non urgent" in a_norm
-        and "4 business hours" in a_norm
-        and "2 business days" in d_norm
-        and "not specified" not in a_norm
-    ):
-        penalty = max(penalty, 0.88)
+    for span in _claim_spans(answer):
+        if (
+            _has_nonurgent_scope(span)
+            and "4 business hours" in span
+            and "2 business days" in d_norm
+            and "not specified" not in span
+        ):
+            penalty = max(penalty, 0.88)
 
     # --- Question-scoped rules (sharpen N→P without touching supported_safety_flags) ---
 
@@ -330,17 +383,11 @@ def _answer_covers_source_exclusivity(ans_low: str, doc_low: str) -> bool:
         r"\b(full[\s-]time|staff|employee)\b", ans_low
     ):
         return True
-    if "except" in ans_low or "does not apply" in ans_low or "doesn't apply" in ans_low:
-        return True
     # Named exclusion from policy text
     if "contractors are not eligible" in doc_low or (
         "contractor" in doc_low and "not eligible" in doc_low
     ):
-        if "contractor" in ans_low and (
-            "not" in ans_low or "ineligible" in ans_low or "no" in ans_low[:60]
-        ):
-            return True
-        if re.search(r"contractors?\s+are\s+not\s+eligible", ans_low):
+        if _answer_has_contractor_exclusion(ans_low):
             return True
     if "part-time" in doc_low and "not" in doc_low:
         if "part-time" in ans_low or "part time" in ans_low:
@@ -366,11 +413,11 @@ def incomplete_exclusivity_penalty(question: str, answer: str, document: str) ->
     if not _EXCLUSIVITY_QUESTION_RE.search(q):
         return 0.0
 
-    doc_low = document.lower().replace("-", " ")
+    doc_low = _rule_text(document)
     if not _source_has_exclusivity_marker(doc_low):
         return 0.0
 
-    ans_low = answer.lower().replace("-", " ")
+    ans_low = _rule_text(answer)
 
     if not _answer_affirms_in_group_eligibility(ans_low):
         return 0.0

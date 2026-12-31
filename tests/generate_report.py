@@ -74,7 +74,7 @@ def _run_dataset(rel_path: str) -> DatasetResult:
     source_document, examples = load_examples_json(path)
     expected: list[str] = []
     predicted: list[str] = []
-    supported_tp = supported_fp = 0
+    supported_tp = predicted_supported = 0
     ns_actual = ns_tp = 0
     rows: list[dict] = []
     for ex in examples:
@@ -98,8 +98,8 @@ def _run_dataset(rel_path: str) -> DatasetResult:
         if exp == "Supported":
             if pred == "Supported":
                 supported_tp += 1
-            else:
-                supported_fp += 1
+        if pred == "Supported":
+            predicted_supported += 1
         if exp == "Not Supported":
             ns_actual += 1
             if pred == "Not Supported":
@@ -109,8 +109,8 @@ def _run_dataset(rel_path: str) -> DatasetResult:
     correct = sum(1 for e, p in zip(expected, predicted) if e == p)
     acc = correct / n if n else 0.0
     sp = (
-        supported_tp / (supported_tp + supported_fp)
-        if (supported_tp + supported_fp)
+        supported_tp / predicted_supported
+        if predicted_supported
         else 0.0
     )
     ns_r = ns_tp / ns_actual if ns_actual else 0.0
