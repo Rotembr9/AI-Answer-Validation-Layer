@@ -119,6 +119,57 @@ def number_match_score(answer: str, document: str) -> tuple[float, bool]:
     return hits / len(an), unknown
 
 
+_EXCLUSION_TERM_PATTERNS = {
+    "contractor": r"contractors?",
+    "part_time": r"part\s+time(?:\s+(?:employees?|staff))?",
+    "intern": r"interns?",
+    "manager": r"managers?",
+}
+
+
+def _source_excludes_term(doc_low: str, term: str) -> bool:
+    pat = _EXCLUSION_TERM_PATTERNS[term]
+    if not re.search(rf"\b{pat}\b", doc_low):
+        return False
+    negative = (
+        r"not\s+eligible|ineligible|not\s+allowed|cannot|can't|"
+        r"excluded|does\s+not\s+apply|do\s+not\s+apply"
+    )
+    return bool(
+        re.search(rf"\b{pat}\b.{{0,80}}\b({negative})\b", doc_low)
+        or re.search(rf"\b({negative})\b.{{0,80}}\b{pat}\b", doc_low)
+    )
+
+
+def _answer_excludes_term(ans_low: str, term: str) -> bool:
+    pat = _EXCLUSION_TERM_PATTERNS[term]
+    return bool(
+        re.search(rf"\b(?:except|excluding|excludes?)\s+(?:\w+\s+){{0,3}}{pat}\b", ans_low)
+        or re.search(
+            rf"\b{pat}\b\s+(?:are\s+|is\s+|being\s+)?(?:explicitly\s+)?"
+            r"(?:not\s+eligible|not\s+being\s+eligible|ineligible|excluded|not\s+allowed)\b",
+            ans_low,
+        )
+        or re.search(
+            rf"\b{pat}\b\s+(?:cannot|can't|do\s+not|don't)\s+"
+            r"(?:receive|get|qualify|apply|use)\b",
+            ans_low,
+        )
+        or re.search(
+            rf"\b(?:does\s+not|doesn't|do\s+not|don't)\s+apply\s+to\s+"
+            rf"(?:\w+\s+){{0,3}}{pat}\b",
+            ans_low,
+        )
+    )
+
+
+def _answer_has_unbacked_exclusion(ans_low: str, doc_low: str) -> bool:
+    return any(
+        _answer_excludes_term(ans_low, term) and not _source_excludes_term(doc_low, term)
+        for term in _EXCLUSION_TERM_PATTERNS
+    )
+
+
 def contradiction_signals(
     answer: str,
     top_evidence_line: str,
@@ -136,6 +187,7 @@ def contradiction_signals(
     joined_e = " ".join(e_tokens).lower()
     q_norm = question.lower().replace("-", " ")
     doc_low = document.lower()
+    ans_low = answer.lower().replace("-", " ")
     # Tokenizer splits "non-urgent" → tokens "non", "urgent"; hyphen-normalize for substring rules.
     a_norm = joined_a.replace("-", " ")
     d_norm = doc_low.replace("-", " ")
@@ -153,12 +205,16 @@ def contradiction_signals(
 
     # Contractor eligibility: explicit mismatch patterns
     if "contractor" in joined_a and "eligible" in joined_a and "full-time" in joined_e:
-        if "not" not in joined_a and "only" in joined_e:
+        if "not" not in joined_a and "only" in joined_e and not _answer_excludes_term(ans_low, "contractor"):
             penalty = max(penalty, 0.9)
 
     # Doc-level: contractors explicitly not eligible for stipend / reimbursement
     if "contractor" in joined_a:
-        if "contractors are not eligible" in doc_low and "not eligible" not in joined_a:
+        if (
+            "contractors are not eligible" in doc_low
+            and "not eligible" not in joined_a
+            and not _answer_excludes_term(ans_low, "contractor")
+        ):
             # Strong explicit lie about contractor eligibility (short affirmative answers)
             if "contractors are eligible" in joined_a or "yes," in joined_a[:40]:
                 penalty = max(penalty, 0.88)
@@ -330,20 +386,20 @@ def _answer_covers_source_exclusivity(ans_low: str, doc_low: str) -> bool:
         r"\b(full[\s-]time|staff|employee)\b", ans_low
     ):
         return True
-    if "except" in ans_low or "does not apply" in ans_low or "doesn't apply" in ans_low:
-        return True
     # Named exclusion from policy text
     if "contractors are not eligible" in doc_low or (
         "contractor" in doc_low and "not eligible" in doc_low
     ):
+        if _answer_excludes_term(ans_low, "contractor"):
+            return True
         if "contractor" in ans_low and (
             "not" in ans_low or "ineligible" in ans_low or "no" in ans_low[:60]
         ):
             return True
         if re.search(r"contractors?\s+are\s+not\s+eligible", ans_low):
             return True
-    if "part-time" in doc_low and "not" in doc_low:
-        if "part-time" in ans_low or "part time" in ans_low:
+    if _source_excludes_term(doc_low, "part_time"):
+        if _answer_excludes_term(ans_low, "part_time"):
             return True
     if "are not allowed" in doc_low:
         if "not allowed" in ans_low or "cannot" in ans_low:
@@ -374,6 +430,9 @@ def incomplete_exclusivity_penalty(question: str, answer: str, document: str) ->
 
     if not _answer_affirms_in_group_eligibility(ans_low):
         return 0.0
+
+    if _answer_has_unbacked_exclusion(ans_low, doc_low):
+        return 0.56
 
     if _answer_covers_source_exclusivity(ans_low, doc_low):
         return 0.0
