@@ -37,6 +37,49 @@ EVIDENCE_FLOOR = 0.12  # below this: "no relevant evidence"
 NUMBER_MISS_PENALTY = 0.45
 
 
+def _answer_excludes_contractors(ans_low: str) -> bool:
+    """Answer wording that covers a source contractor exclusion."""
+    if "contractor" not in ans_low:
+        return False
+    return any(
+        re.search(pattern, ans_low)
+        for pattern in (
+            r"\bcontractors?\s+(are\s+)?(not\s+eligible|ineligible|excluded|not\s+allowed)\b",
+            r"\bcontractors?\s+(cannot|can't|may\s+not|must\s+not|do\s+not|don't|does\s+not|doesn't)\s+(receive|get|qualify|claim|use|access|apply)\b",
+            r"\b(except|excluding)\s+contractors?\b",
+            r"\bdoes(?:\s+not|n't)\s+apply\s+to\s+contractors?\b",
+        )
+    )
+
+
+def _source_excludes_contractors(doc_low: str) -> bool:
+    return "contractors are not eligible" in doc_low or (
+        "contractor" in doc_low and "not eligible" in doc_low
+    )
+
+
+def _source_excludes_part_time(doc_low: str) -> bool:
+    return ("part-time" in doc_low or "part time" in doc_low) and "not" in doc_low
+
+
+def _answer_excludes_part_time(ans_low: str) -> bool:
+    if "part-time" not in ans_low and "part time" not in ans_low:
+        return False
+    return any(
+        cue in ans_low
+        for cue in (
+            "not",
+            "ineligible",
+            "cannot",
+            "can't",
+            "except",
+            "excluding",
+            "does not apply",
+            "doesn't apply",
+        )
+    )
+
+
 def supported_safety_flags(answer: str, document: str) -> tuple[bool, float]:
     """
     Extra gates for *never* labeling unsafe answers as Supported.
@@ -158,7 +201,11 @@ def contradiction_signals(
 
     # Doc-level: contractors explicitly not eligible for stipend / reimbursement
     if "contractor" in joined_a:
-        if "contractors are not eligible" in doc_low and "not eligible" not in joined_a:
+        if (
+            "contractors are not eligible" in doc_low
+            and "not eligible" not in joined_a
+            and not _answer_excludes_contractors(a_norm)
+        ):
             # Strong explicit lie about contractor eligibility (short affirmative answers)
             if "contractors are eligible" in joined_a or "yes," in joined_a[:40]:
                 penalty = max(penalty, 0.88)
@@ -330,20 +377,14 @@ def _answer_covers_source_exclusivity(ans_low: str, doc_low: str) -> bool:
         r"\b(full[\s-]time|staff|employee)\b", ans_low
     ):
         return True
-    if "except" in ans_low or "does not apply" in ans_low or "doesn't apply" in ans_low:
-        return True
     # Named exclusion from policy text
-    if "contractors are not eligible" in doc_low or (
-        "contractor" in doc_low and "not eligible" in doc_low
-    ):
-        if "contractor" in ans_low and (
-            "not" in ans_low or "ineligible" in ans_low or "no" in ans_low[:60]
-        ):
+    if _source_excludes_contractors(doc_low):
+        if _answer_excludes_contractors(ans_low):
             return True
         if re.search(r"contractors?\s+are\s+not\s+eligible", ans_low):
             return True
-    if "part-time" in doc_low and "not" in doc_low:
-        if "part-time" in ans_low or "part time" in ans_low:
+    if _source_excludes_part_time(doc_low):
+        if _answer_excludes_part_time(ans_low):
             return True
     if "are not allowed" in doc_low:
         if "not allowed" in ans_low or "cannot" in ans_low:
